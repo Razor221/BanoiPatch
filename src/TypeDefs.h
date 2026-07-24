@@ -92,3 +92,16 @@ using CreateWindowExW_t = HWND(WINAPI*)(DWORD dwExStyle, LPCWSTR lpClassName, LP
 
 typedef bool (__thiscall* tCheckZipCRC)(void* self);
 typedef void(__thiscall* tCUIFrame)(void* pThis_ecx, void* pThis_stack);
+
+typedef void(__thiscall* LoadSettings_t)(void*, char*);
+
+typedef HRESULT(WINAPI* EndScene_t)(IDirect3DDevice9*);
+typedef HRESULT(WINAPI* Reset_t)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+typedef HRESULT(WINAPI* SetPixelShader_t)(IDirect3DDevice9*, IDirect3DPixelShader9*);
+typedef HRESULT(WINAPI* DrawIndexedPrimitive_t)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+typedef HRESULT(WINAPI* DrawPrimitive_t)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
+
+typedef int64_t* (__cdecl* CreateGame_t)(char* pszClassName, HINSTANCE hInstance, bool bPlaceHolder, char* gameDirName);
+
+class HumanAI{};
+typedef void (__thiscall* tDeleteAfterDie)(HumanAI* pThis);

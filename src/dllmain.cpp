@@ -30,6 +30,9 @@ SetWindowLongA_t oSetWindowLongA = nullptr;
 CreateWindowExW_t oCreateWindowExW = nullptr;
 tCheckZipCRC oCheckZipCRC;
 tCUIFrame oCUIFrame = nullptr;
+LoadSettings_t oLoadSettings;
+CreateGame_t oCreateGame = nullptr;
+tDeleteAfterDie oDeleteAfterDie = nullptr;
 void* pEngineConsole = nullptr;
 IGame* g_IGame = nullptr;
 CGame* g_Game = nullptr;
@@ -231,6 +234,12 @@ HRESULT WINAPI hkCoCreateInstance(REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWORD dw
     return hr;
 }
 
+int64_t*  __cdecl hkCreateGame(char* pszClassName, HINSTANCE hInstance, bool bPlaceHolder, char* gameDirName) {
+    //just for debugging
+    //DEBUG_LOG("CreateGame called");
+    //MessageBoxW(nullptr, L"Test", L"Test", MB_OK);
+    return oCreateGame(pszClassName, hInstance, bPlaceHolder, gameDirName);
+}
 
 HRESULT __stdcall hkEnumDevices(IDirectInput8* pDI, DWORD dwDevType, LPDIENUMDEVICESCALLBACKA lpCallback, LPVOID pvRef, DWORD dwFlags)
 {//just return straight away this is good since it skips DInput controllers, and keyboard and mouse use CreateDevice with GUID_SysKeyboard/GUID_SysMouse so there fine
@@ -293,6 +302,12 @@ void __fastcall hkCUIFrame(void* pThis_ecx, void* edx, void* pThis_stack)
     }
 }
 
+/*
+void __fastcall hkDeleteAfterDie(HumanAI* pThis) {
+    DEBUG_LOG("DeleteAfterDie called");
+    return oDeleteAfterDie(pThis);
+}
+*/
 
 void ExecuteConsoleCommand(const char* cmd) {
     if (pExecuteCommand == nullptr) {
@@ -346,6 +361,20 @@ void __fastcall hkShowLevelAfterFade(void* pThis) {
 
     if (Config::SetScreenshotMode) {
         ExecuteConsoleCommand("SetScreenshotMode 1");
+    }
+
+    if (Config::IncreaseShadowDistace) {
+        ExecuteConsoleCommand("SetVarFloat f_shadows_radius 1000.0");
+    }
+
+    if (Config::IncreaseShadowCount) {
+        ExecuteConsoleCommand("SetVarInt i_shadows_count 9");
+        ExecuteConsoleCommand("SetVarInt i_engine_shadows_count 9");
+    }
+
+    if (Config::SafeIncreaseDrawDistance) {
+        ExecuteConsoleCommand("SetVarFloat f_srl_far 11000.0");
+        ExecuteConsoleCommand("SetVarFloat f_srl_near 9999");
     }
 }
 
@@ -459,8 +488,6 @@ DWORD WINAPI MainThread(LPVOID lpParam)
     if (!Utils::IsWindows7SP1OrNewer()) {
         MessageBoxW(nullptr, L"BanoiPatch requires Windows 7 SP1 or newer.\n\n" L"The mod will most likely have issues or crash",
             L"BanoiPatch", MB_OK | MB_ICONERROR);
-
-        return 1;
     }
 
     //Utils::InitialiseConsole();
@@ -494,6 +521,14 @@ DWORD WINAPI MainThread(LPVOID lpParam)
 
     HMODULE hEngine = GetModuleHandleW(L"engine_x86_rwdi.dll");
     if (hEngine) {
+        FARPROC pCreateGame = GetProcAddress(hEngine, "CreateGame");
+        if (pCreateGame)
+        {
+            MH_CreateHook(pCreateGame, &hkCreateGame, reinterpret_cast<LPVOID*>(&oCreateGame));
+            MH_EnableHook(pCreateGame);
+            DEBUG_LOG("SetFOV hooked via export %p", pCreateGame);
+        }
+
         uintptr_t pIsXinputDevice = reinterpret_cast<uintptr_t>(hEngine) + 0x1973B0;
 
         MH_CreateHook(reinterpret_cast<void*>(pIsXinputDevice), &hkIsXInputDevice, reinterpret_cast<LPVOID*>(&oIsXInputDevice));
@@ -590,11 +625,15 @@ DWORD WINAPI MainThread(LPVOID lpParam)
     {
         uintptr_t baseGame = reinterpret_cast<uintptr_t>(hGame);
         uintptr_t pShowLevel = reinterpret_cast<uintptr_t>(hGame) + 0xD9A60; //swap to using base soon
+        uintptr_t pDeleteAfterDie = reinterpret_cast<uintptr_t>(hGame) + 0x0195E13;
 
         MH_CreateHook(reinterpret_cast<void*>(pShowLevel), &hkShowLevelAfterFade,
                        reinterpret_cast<LPVOID*>(&oShowLevelAfterFade));
         MH_EnableHook(reinterpret_cast<void*>(pShowLevel));
         DEBUG_LOG("ShowLevelAfterFade hooked");
+
+        //MH_CreateHook(reinterpret_cast<void*>(pDeleteAfterDie), &hkDeleteAfterDie, reinterpret_cast<LPVOID*>(&oDeleteAfterDie));
+        //MH_EnableHook(reinterpret_cast<void*>(pDeleteAfterDie));
 
         if (Config::enableDevMenu) {
             uint8_t jmpPatch[] = {0xE9, 0xB7, 0x63, 0x1C, 0x00, 0x90};
@@ -624,6 +663,8 @@ DWORD WINAPI MainThread(LPVOID lpParam)
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved) {
     if (ul_reason_for_call == DLL_PROCESS_ATTACH)
     {
+        //while( !::IsDebuggerPresent() ) //just 4 me twin
+            //::Sleep( 100 );
         DisableThreadLibraryCalls(hModule);
         cpuCountFix();
         CreateThread(nullptr, 0, MainThread, hModule, 0, nullptr);

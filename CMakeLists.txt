@@ -31,6 +31,8 @@ add_library(xinput1_3 SHARED
         src/Utils.cpp
         src/D3DHooks.cpp
         src/Config.cpp
+        src/shaders/cas.cpp
+        src/shaders/fxaa.cpp
 )
 
 target_include_directories(xinput1_3 PRIVATE

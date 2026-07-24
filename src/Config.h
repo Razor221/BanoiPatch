@@ -8,5 +8,11 @@ namespace Config {
     extern bool enableDevMenu;
     extern bool SetScreenshotMode;
     extern bool FixWindowed;
+    extern float CASSharpness;
+    extern bool EnableFXAA;
+    extern bool EnableCAS;
+    extern bool IncreaseShadowDistace;
+    extern bool IncreaseShadowCount;
+    extern bool SafeIncreaseDrawDistance;
     void Load();
 }
