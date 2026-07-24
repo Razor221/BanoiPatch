@@ -149,6 +149,9 @@ ImprovedShadows=1
 ;Vastly improves draw distance, though some maps have visual issues with it
 ImproveDrawDistance=0
 
+;Uses a different method to increase draw distance, doesn't reduce pop in as much but has no issues
+SafeIncreaseDrawDistance=1
+
 ;Adds proper borders to windowed mode
 FixWindowed=0
 
@@ -159,7 +162,13 @@ EnableFXAA=0
 EnableCAS=0
 
 ;Controls how sharp the AMD CAS filter is
-CAS-Sharpness=0.0
+CAS-Sharpness=0.7
+
+;Increases the shadow draw distance
+IncreaseShadowDistace=1
+
+;Sets the shadow count to 9 (up from 3)
+IncreaseShadowCount=1
 ```
 
 ## Credits
