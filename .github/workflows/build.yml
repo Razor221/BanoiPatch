@@ -70,7 +70,7 @@ jobs:
             }
           }
           foreach ($ord in @(100, 101, 102, 103)) {
-            if ($exports -notmatch "(?m)^\s*$ord\s+[0-9A-Fa-f]+\s+\[NONAME\](?:\s+=\s+\S+)?\s*$") {
+            if ($exports -notmatch "(?m)^\s*$ord\s+[0-9A-Fa-f]+\s+\[NONAME\](?:\s+(?:=\s+)?\S+)?\s*$") {
               throw "Missing required ordinal-only export @$ord"
             }
           }
