@@ -37,6 +37,12 @@ namespace {
         BOOL,
         IDXGIOutput*);
 
+    // IDXGISwapChain::GetFullscreenState (vtable slot 11)
+    using GetFullscreenState_t = HRESULT(STDMETHODCALLTYPE*)(
+        IDXGISwapChain*,
+        BOOL*,
+        IDXGIOutput**);
+
     // IDXGISwapChain::ResizeBuffers (vtable slot 13)
     using ResizeBuffers_t = HRESULT(STDMETHODCALLTYPE*)(
         IDXGISwapChain*,
@@ -54,16 +60,21 @@ namespace {
     constexpr size_t kIdxgiFactoryCreateSwapChainSlot          = 10;
     constexpr size_t kIdxgiFactory2CreateSwapChainForHwndSlot  = 15;
     constexpr size_t kIdxgiSwapChainSetFullscreenStateSlot     = 10;
+    constexpr size_t kIdxgiSwapChainGetFullscreenStateSlot     = 11;
     constexpr size_t kIdxgiSwapChainResizeBuffersSlot          = 13;
     constexpr size_t kIdxgiSwapChainResizeTargetSlot           = 14;
 
     CreateSwapChain_t        oCreateSwapChain        = nullptr;
     CreateSwapChainForHwnd_t oCreateSwapChainForHwnd = nullptr;
     SetFullscreenState_t     oSetFullscreenState     = nullptr;
+    GetFullscreenState_t     oGetFullscreenState     = nullptr;
     ResizeBuffers_t          oResizeBuffers          = nullptr;
     ResizeTarget_t           oResizeTarget           = nullptr;
 
     std::atomic<bool> g_FlipModelActive{ false };
+    std::atomic<bool> g_LogicalFullscreen{ false };
+    std::atomic<IDXGISwapChain*> g_GameSwapChain{ nullptr };
+    std::atomic<bool> g_LoggedGetFullscreenSpoof{ false };
     thread_local bool t_CreatingDummyDevice = false;
 
     struct ScopedDummyGuard {
@@ -107,6 +118,7 @@ namespace {
         }
 
         DXGI_SWAP_CHAIN_DESC modDesc = *pDesc;
+        const bool origWindowed = (modDesc.Windowed != FALSE);
         const DXGI_SWAP_EFFECT origEffect = modDesc.SwapEffect;
         const UINT origBufferCount = modDesc.BufferCount;
 
@@ -154,6 +166,10 @@ namespace {
 
         if (SUCCEEDED(hr)) {
             g_FlipModelActive.store(IsFlipSwapEffect(modDesc.SwapEffect), std::memory_order_release);
+            g_LogicalFullscreen.store(!origWindowed, std::memory_order_release);
+            if (ppSwapChain && *ppSwapChain) {
+                g_GameSwapChain.store(*ppSwapChain, std::memory_order_release);
+            }
             if (modDesc.OutputWindow) {
                 const HRESULT assocHr = pFactory->MakeWindowAssociation(modDesc.OutputWindow, DXGI_MWA_NO_ALT_ENTER);
                 if (FAILED(assocHr)) {
@@ -186,6 +202,7 @@ namespace {
         }
 
         DXGI_SWAP_CHAIN_DESC1 modDesc = *pDesc;
+        const bool origWindowed = pFullscreenDesc ? (pFullscreenDesc->Windowed != FALSE) : true;
         const DXGI_SWAP_EFFECT origEffect = modDesc.SwapEffect;
         const UINT origBufferCount = modDesc.BufferCount;
 
@@ -239,6 +256,10 @@ namespace {
 
         if (SUCCEEDED(hr)) {
             g_FlipModelActive.store(IsFlipSwapEffect(modDesc.SwapEffect), std::memory_order_release);
+            g_LogicalFullscreen.store(!origWindowed, std::memory_order_release);
+            if (ppSwapChain && *ppSwapChain) {
+                g_GameSwapChain.store(static_cast<IDXGISwapChain*>(*ppSwapChain), std::memory_order_release);
+            }
             if (hWnd) {
                 const HRESULT assocHr = pFactory->MakeWindowAssociation(hWnd, DXGI_MWA_NO_ALT_ENTER);
                 if (FAILED(assocHr)) {
@@ -266,15 +287,50 @@ namespace {
             return oSetFullscreenState(pSwapChain, Fullscreen, pTarget);
         }
 
+        if (pSwapChain) {
+            g_GameSwapChain.store(pSwapChain, std::memory_order_release);
+        }
+
         if (Fullscreen != FALSE) {
+            g_LogicalFullscreen.store(true, std::memory_order_release);
             Logger::Log("Blocked SetFullscreenState(TRUE) -> S_OK");
             WindowHooks::EnforceBorderless(WindowHooks::GetGameWindow());
             return S_OK;
         }
 
+        g_LogicalFullscreen.store(false, std::memory_order_release);
         const HRESULT hr = oSetFullscreenState(pSwapChain, FALSE, nullptr);
         WindowHooks::EnforceBorderless(WindowHooks::GetGameWindow());
         return hr;
+    }
+
+    HRESULT STDMETHODCALLTYPE hkGetFullscreenState(
+        IDXGISwapChain* pSwapChain,
+        BOOL* pFullscreen,
+        IDXGIOutput** ppTarget)
+    {
+        if (t_CreatingDummyDevice) {
+            return oGetFullscreenState(pSwapChain, pFullscreen, ppTarget);
+        }
+
+        const IDXGISwapChain* gameSc = g_GameSwapChain.load(std::memory_order_acquire);
+        if (g_LogicalFullscreen.load(std::memory_order_acquire) && (gameSc == nullptr || gameSc == pSwapChain)) {
+            if (pFullscreen) {
+                *pFullscreen = TRUE;
+            }
+            if (ppTarget) {
+                *ppTarget = nullptr;
+                if (pSwapChain) {
+                    pSwapChain->GetContainingOutput(ppTarget);
+                }
+            }
+            if (!g_LoggedGetFullscreenSpoof.exchange(true, std::memory_order_acq_rel)) {
+                Logger::Log("GetFullscreenState spoofed -> TRUE (swapchain remains borderless windowed)");
+            }
+            return S_OK;
+        }
+
+        return oGetFullscreenState(pSwapChain, pFullscreen, ppTarget);
     }
 
     HRESULT STDMETHODCALLTYPE hkResizeBuffers(
@@ -352,13 +408,7 @@ namespace {
             return false;
         }
 
-        const MH_STATUS enableStatus = MH_EnableHook(target);
-        if (enableStatus != MH_OK) {
-            Logger::Log("WARNING: MH_EnableHook(%s) failed: %s", name, MH_StatusToString(enableStatus));
-            return false;
-        }
-
-        Logger::Log("Hooked %s at 0x%p", name, target);
+        Logger::Log("Queued %s hook at 0x%p", name, target);
         return true;
     }
 }
@@ -382,6 +432,7 @@ namespace DxgiHooks {
         void* pCreateSwapChain        = nullptr;
         void* pCreateSwapChainForHwnd = nullptr;
         void* pSetFullscreenState     = nullptr;
+        void* pGetFullscreenState     = nullptr;
         void* pResizeBuffers          = nullptr;
         void* pResizeTarget           = nullptr;
 
@@ -461,6 +512,7 @@ namespace DxgiHooks {
 
                     pCreateSwapChain    = factoryVtbl[kIdxgiFactoryCreateSwapChainSlot];
                     pSetFullscreenState = swapChainVtbl[kIdxgiSwapChainSetFullscreenStateSlot];
+                    pGetFullscreenState = swapChainVtbl[kIdxgiSwapChainGetFullscreenStateSlot];
                     pResizeBuffers      = swapChainVtbl[kIdxgiSwapChainResizeBuffersSlot];
                     pResizeTarget       = swapChainVtbl[kIdxgiSwapChainResizeTargetSlot];
 
@@ -483,7 +535,7 @@ namespace DxgiHooks {
             DestroyWindow(dummyHwnd);
         }
 
-        if (!pCreateSwapChain || !pSetFullscreenState || !pResizeBuffers || !pResizeTarget) {
+        if (!pCreateSwapChain || !pSetFullscreenState || !pGetFullscreenState || !pResizeBuffers || !pResizeTarget) {
             Logger::Log("ERROR: Missing required DXGI vtable pointers; DXGI hooks aborted");
             return false;
         }
@@ -512,6 +564,12 @@ namespace DxgiHooks {
             reinterpret_cast<void**>(&oSetFullscreenState));
 
         ok &= InstallVtableHook(
+            "IDXGISwapChain::GetFullscreenState",
+            pGetFullscreenState,
+            reinterpret_cast<void*>(&hkGetFullscreenState),
+            reinterpret_cast<void**>(&oGetFullscreenState));
+
+        ok &= InstallVtableHook(
             "IDXGISwapChain::ResizeBuffers",
             pResizeBuffers,
             reinterpret_cast<void*>(&hkResizeBuffers),
@@ -528,5 +586,8 @@ namespace DxgiHooks {
 
     void Uninstall() {
         g_FlipModelActive.store(false, std::memory_order_release);
+        g_LogicalFullscreen.store(false, std::memory_order_release);
+        g_GameSwapChain.store(nullptr, std::memory_order_release);
+        g_LoggedGetFullscreenSpoof.store(false, std::memory_order_release);
     }
 }

@@ -705,13 +705,7 @@ namespace {
             return false;
         }
 
-        const MH_STATUS enableStatus = MH_EnableHook(reinterpret_cast<LPVOID>(target));
-        if (enableStatus != MH_OK) {
-            Logger::Log("WARNING: MH_EnableHook(user32!%s) failed: %s", procName, MH_StatusToString(enableStatus));
-            return false;
-        }
-
-        Logger::Log("Hooked user32!%s at 0x%p", procName, reinterpret_cast<void*>(target));
+        Logger::Log("Queued user32!%s hook at 0x%p", procName, reinterpret_cast<void*>(target));
         return true;
     }
 
@@ -736,11 +730,15 @@ namespace {
         }
 
         wchar_t className[128] = {};
-        wchar_t title[256] = {};
         GetClassNameW(hwnd, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
-        GetWindowTextW(hwnd, title, static_cast<int>(sizeof(title) / sizeof(title[0])));
+        if (IsClassMatchW(className)) {
+            ctx->found = hwnd;
+            return FALSE;
+        }
 
-        if (IsClassMatchW(className) || ContainsCaseInsensitiveW(title, L"dead island")) {
+        wchar_t title[256] = {};
+        GetWindowTextW(hwnd, title, static_cast<int>(sizeof(title) / sizeof(title[0])));
+        if (ContainsCaseInsensitiveW(title, L"dead island")) {
             ctx->found = hwnd;
             return FALSE;
         }

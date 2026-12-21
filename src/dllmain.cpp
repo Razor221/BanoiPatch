@@ -48,12 +48,23 @@ namespace {
 
         const bool winOk = WindowHooks::Install();
         const bool dxgiOk = DxgiHooks::Install();
+        const MH_STATUS enableStatus = MH_EnableHook(MH_ALL_HOOKS);
+        if (enableStatus == MH_OK) {
+            Logger::Log("All MinHook hooks enabled");
+        } else {
+            Logger::Log("ERROR: MH_EnableHook(MH_ALL_HOOKS) failed: %s", MH_StatusToString(enableStatus));
+        }
+
         WindowHooks::TryAdoptExistingWindow();
 
-        if (winOk && dxgiOk) {
+        if (winOk && dxgiOk && enableStatus == MH_OK) {
             Logger::Log("BorderlessDE initialized successfully; hooks active.");
         } else {
-            Logger::Log("WARNING: BorderlessDE initialized with partial hooks (winOk=%d, dxgiOk=%d).", winOk ? 1 : 0, dxgiOk ? 1 : 0);
+            Logger::Log(
+                "WARNING: BorderlessDE initialized with partial hooks (winOk=%d, dxgiOk=%d, enable=%s).",
+                winOk ? 1 : 0,
+                dxgiOk ? 1 : 0,
+                MH_StatusToString(enableStatus));
         }
 
         return 0;
