@@ -1,0 +1,116 @@
+name: Build BorderlessDE (x64)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Configure and build (MSVC x64 + Ninja)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_PATH=%%i"
+          if not defined VS_PATH (
+            echo ::error::Visual Studio x64 C++ toolset not found
+            exit /b 1
+          )
+          echo Using Visual Studio at: %VS_PATH%
+          call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build build --parallel || exit /b 1
+
+      - name: Verify PE architecture, exports, static CRT, and unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin -or -not (Test-Path $dumpbin)) {
+            throw "dumpbin.exe not found via vswhere"
+          }
+
+          $dll = "build\xinput1_3.dll"
+          if (-not (Test-Path $dll)) { throw "Built DLL missing: $dll" }
+
+          Write-Host "=== dumpbin /headers ==="
+          $headers = (& $dumpbin /headers $dll) -join "`n"
+          if ($headers -notmatch '8664 machine \(x64\)') {
+            Write-Host $headers
+            throw "DLL is not x64 (8664 machine)"
+          }
+          Write-Host "Verified x64 PE header (8664 machine)."
+
+          Write-Host "=== dumpbin /exports ==="
+          $exports = (& $dumpbin /exports $dll) -join "`n"
+          Write-Host $exports
+          $requiredNamed = @(
+            @{ Ord = 2; Name = 'XInputGetState' },
+            @{ Ord = 3; Name = 'XInputSetState' },
+            @{ Ord = 4; Name = 'XInputGetCapabilities' },
+            @{ Ord = 5; Name = 'XInputEnable' },
+            @{ Ord = 6; Name = 'XInputGetDSoundAudioDeviceGuids' },
+            @{ Ord = 7; Name = 'XInputGetBatteryInformation' },
+            @{ Ord = 8; Name = 'XInputGetKeystroke' }
+          )
+          foreach ($exp in $requiredNamed) {
+            if ($exports -notmatch "(?m)^\s*$($exp.Ord)\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+$($exp.Name)(?:\s+=\s+\S+)?\s*$") {
+              throw "Missing required export @$($exp.Ord) $($exp.Name)"
+            }
+          }
+          foreach ($ord in @(100, 101, 102, 103)) {
+            if ($exports -notmatch "(?m)^\s*$ord\s+[0-9A-Fa-f]+\s+\[NONAME\](?:\s+=\s+\S+)?\s*$") {
+              throw "Missing required ordinal-only export @$ord"
+            }
+          }
+          Write-Host "Verified all 11 xinput1_3.dll exports and ordinals."
+
+          Write-Host "=== dumpbin /dependents ==="
+          $deps = (& $dumpbin /dependents $dll) -join "`n"
+          Write-Host $deps
+          if ($deps -match '(?i)(VCRUNTIME140|MSVCP140|MSVCR\d+|UCRTBASE|api-ms-win-crt)') {
+            throw "Dynamic MSVC CRT dependency detected; expected static /MT runtime"
+          }
+          Write-Host "Verified static CRT (zero dynamic MSVC redistributable dependencies)."
+
+          Write-Host "=== ctest ==="
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "CTest failed with exit code $LASTEXITCODE" }
+
+      - name: Stage release and symbol artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist, symbols | Out-Null
+          Copy-Item build\xinput1_3.dll dist\
+          Copy-Item BorderlessDE.ini dist\
+          Copy-Item build\xinput1_3.pdb symbols\
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: BorderlessDE-x64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload symbols artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: BorderlessDE-x64-symbols
+          path: symbols/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
